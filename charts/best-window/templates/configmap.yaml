@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+  labels:
+    {{- include "best-window.labels" . | nindent 4 }}
+data:
+  SITE_URL: {{ .Values.siteUrl | quote }}

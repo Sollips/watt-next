@@ -1,0 +1,6 @@
+apiVersion: v2
+name: best-window
+description: watt-next "best window" API (cleanest N-hour window from RTE data)
+type: application
+version: 0.1.0          # version of the CHART (the packaging)
+appVersion: "0.2.0"     # version of the APP inside (used as the default image tag)
