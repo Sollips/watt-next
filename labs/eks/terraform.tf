@@ -7,8 +7,8 @@ terraform {
     }
   }
   backend "s3" {
-    bucket       = "watt-next-tfstate-312ed0895b5791b105bba3b716"   # literal: backends can't use variables
-    key          = "watt-next/lab/eks.tfstate"     # its own state, separate from infra
+    bucket       = "watt-next-tfstate-312ed0895b5791b105bba3b716" # literal: backends can't use variables
+    key          = "watt-next/lab/eks.tfstate"                    # its own state, separate from infra
     region       = "eu-west-3"
     use_lockfile = true
   }
@@ -19,7 +19,7 @@ provider "aws" {
   default_tags {
     tags = {
       Project   = "watt-next"
-      Lifecycle = "lab-destroy-same-day"   # anyone seeing this knows it's throwaway
+      Lifecycle = "lab-destroy-same-day" # anyone seeing this knows it's throwaway
       ManagedBy = "terraform"
     }
   }
