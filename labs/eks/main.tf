@@ -1,14 +1,11 @@
-data "aws_availability_zones" "available" {
-  state = "available"
-}
-
 module "vpc" {
+  #checkov:skip=CKV_TF_1:Registry module pinned to an exact version (the lock file does not cover modules); review with Renovate
   source  = "terraform-aws-modules/vpc/aws"
-  version = "~> 6.0"
+  version = "6.9.0"
 
   name = "watt-next-lab"
   cidr = "10.20.0.0/16"
-  azs  = slice(data.aws_availability_zones.available.names, 0, 2) # EKS requires 2 AZs
+  azs  = ["eu-west-3a", "eu-west-3b"] # EKS requires 2 AZs
 
   public_subnets          = ["10.20.1.0/24", "10.20.2.0/24"]
   map_public_ip_on_launch = true  # nodes need a public IP to reach ECR and the API
@@ -16,8 +13,9 @@ module "vpc" {
 }
 
 module "eks" {
+  #checkov:skip=CKV_TF_1:Registry module pinned to an exact version (the lock file does not cover modules); review with Renovate
   source  = "terraform-aws-modules/eks/aws"
-  version = "~> 21.0"
+  version = "21.30.2"
 
   name               = "watt-next-lab"
   kubernetes_version = "1.36" # check: aws eks describe-cluster-versions --region eu-west-3
@@ -52,5 +50,8 @@ resource "aws_ecr_repository" "best_window" {
   force_delete         = true        # lab only: lets destroy remove a repo that still holds images
   image_scanning_configuration {
     scan_on_push = true
+  }
+  encryption_configuration {
+    encryption_type = "KMS" # AWS-managed key aws/ecr: no monthly key fee
   }
 }
