@@ -83,6 +83,7 @@ A small companion service answers the project's real question, *"when should I r
   open to a single IP, and an ECR repository (immutable tags, scan on push, KMS). The **same chart**
   runs there with one value changed: `image.repository`. The lab was created, used and destroyed the
   same day (about 1 hour, ~$0.20).
+  Evidence, diagram and terminal outputs: [docs/eks-lab.md](docs/eks-lab.md).
 
 ```bash
 # Local (minikube)

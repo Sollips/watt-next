@@ -69,7 +69,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        dir: [infra, bootstrap]                 # one job per config, in parallel
+        dir: [infra, bootstrap, labs/eks]                 # one job per config, in parallel
     defaults:
       run:
         working-directory: ${{ matrix.dir }}    # every command runs inside that folder
