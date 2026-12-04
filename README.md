@@ -64,6 +64,42 @@ Every 15 minutes:
 
 If anything fails: Scheduler and Lambda both retry, failed events land in an **SQS dead-letter queue**, and **CloudWatch alarms** email me (errors, missing invocations, messages in the DLQ).
 
+## Kubernetes: the best-window API
+
+A small companion service answers the project's real question, *"when should I run my job?"*:
+`GET /best-window?hours=2` returns the lowest-carbon 2-hour window of the last 24 hours
+(and `/healthz` for probes). It reads the same `latest.json` as the public page.
+
+- **Container** ([`services/best-window/`](services/best-window/)): Python standard library only, runs as a
+  non-root user (uid 10001). Answers `503` itself when its data source is unreachable, so the
+  **liveness** probe never depends on an external service.
+- **Helm chart** ([`charts/best-window/`](charts/best-window/)): Deployment (2 replicas, readiness and
+  liveness probes, non-root, read-only root filesystem, all capabilities dropped), Service, ConfigMap, and a
+  `checksum/config` annotation so a config change rolls the Pods automatically.
+- **Tested on minikube:** rolling update, rollback, and both broken probes on purpose
+  (broken readiness: the rollout stalls, no outage; broken liveness: a restart loop).
+- **Deployed on Amazon EKS** with Terraform ([`labs/eks/`](labs/eks/)): a VPC with two public subnets and no NAT
+  gateway, an EKS 1.36 cluster (`terraform-aws-modules/eks`) with one t3.medium node and an API endpoint
+  open to a single IP, and an ECR repository (immutable tags, scan on push, KMS). The **same chart**
+  runs there with one value changed: `image.repository`. The lab was created, used and destroyed the
+  same day (about 1 hour, ~$0.20).
+
+```bash
+# Local (minikube)
+docker build -t watt-next/best-window:0.2.0 services/best-window
+minikube image load watt-next/best-window:0.2.0
+helm install best-window charts/best-window
+kubectl port-forward svc/best-window 8080:80 &   # then: curl "localhost:8080/best-window?hours=2"
+
+# EKS lab (bills by the hour: destroy it the same day)
+terraform -chdir=labs/eks init
+terraform -chdir=labs/eks apply -var 'my_ip_cidr=<your-ip>/32'
+#   push the image to the ECR repo, then:
+helm install best-window charts/best-window --set image.repository=<ecr-repository-url>
+#   ...and when done:
+helm uninstall best-window && terraform -chdir=labs/eks destroy -var 'my_ip_cidr=<your-ip>/32'
+```
+
 ## Design decisions
 
 | Decision | Why | Alternative considered |
@@ -78,6 +114,7 @@ If anything fails: Scheduler and Lambda both retry, failed events land in an **S
 | **Own `secure_bucket` module** | One secure baseline for 4 buckets: encryption, no public access, TLS only, `prevent_destroy` | A registry module (`terraform-aws-modules/s3-bucket`): powerful, but much bigger than needed here |
 | **Separate `bootstrap/` and `infra/`** | The state bucket and the CI roles can't be managed by the state and the CI they enable; a human applies them once | One configuration for everything |
 | **Paris region** (eu-west-3) | French data, French users, data stays in France | us-east-1 (cheapest, where the NOAA weather data lives; planned for v0.5: *compute moves to the data*) |
+| **Serverless core, Kubernetes only where it adds value** | The ingestion is one short job every 15 minutes: serverless costs cents, while an EKS control plane alone is ~$73/month before any node. Kubernetes runs the long-lived API, and the EKS cluster exists only as a same-day lab | Moving the ingestion to EKS or ECS: always-on cost and more to operate for no gain at this scale |
 
 ## Security
 
@@ -89,7 +126,7 @@ If anything fails: Scheduler and Lambda both retry, failed events land in an **S
 - **Scanner findings are decisions, not noise.** checkov: 220 checks pass; every skipped check is listed in [`.checkov.yaml`](.checkov.yaml) with its reason.
 - **No secrets in code.** The alert email comes from a git-ignored file locally and from a GitHub secret in CI. The full Git history was scanned with gitleaks.
 
-**Known gaps, on the roadmap:** the CI *apply* role uses `AdministratorAccess` (to be scoped to watt-next resources) · state encrypted with SSE-S3 rather than a customer-managed KMS key · no custom domain yet, so TLS 1.2-minimum isn't enforced · Lambda concurrency limit pending an account quota increase.
+**Known gaps, on the roadmap:** the CI *apply* role uses `AdministratorAccess` (to be scoped to watt-next resources) · state encrypted with SSE-S3 rather than a customer-managed KMS key · no custom domain yet, so TLS 1.2-minimum isn't enforced · Lambda concurrency limit pending an account quota increase · checkov scans the EKS lab's own code but not the inside of the registry modules it calls (`--download-external-modules`) · in the EKS lab, nodes sit in public subnets (no NAT, for cost), with the cluster API restricted to one IP.
 
 ## Cost
 
@@ -100,6 +137,7 @@ If anything fails: Scheduler and Lambda both retry, failed events land in an **S
 | S3 | ~6,000 writes, a few MB stored | ~$0.05 |
 | Athena | a few queries over partitioned data, 100 MB cap per query | < $0.01 |
 | Lambda, EventBridge Scheduler, SQS, SNS, CloudWatch (3 alarms), CloudFront, Glue | within AWS's always-free allowances | $0 |
+| EKS lab (`labs/eks/`, on demand only) | cluster ~$0.10/hour + one t3.medium node, destroyed the same day | ~$0.20 per session, $0 otherwise |
 
 **Cost-driven choices:** serverless instead of always-on compute · Athena pay-per-query instead of a database · partition projection instead of a crawler · no NAT gateway (~$35/month), so the Lambda runs outside a VPC · arm64 Lambda (~20% cheaper) · lifecycle rules expire temporary and old data.
 
@@ -110,6 +148,9 @@ bootstrap/                 # applied once by a human: state bucket + GitHub OIDC
 infra/                     # the platform: data lake, ingestion, analytics, site, monitoring (remote state)
 modules/secure_bucket/     # reusable private bucket: encryption, public access block, TLS-only, prevent_destroy
 lambda/ingest/             # ingestion code (Python)
+services/best-window/      # the best-window API: Python stdlib, non-root container
+charts/best-window/        # its Helm chart (probes, securityContext, checksum/config)
+labs/eks/                  # same-day EKS lab: VPC + EKS + ECR, never applied by CI
 site/                      # the public page
 .github/workflows/         # CI: fmt, validate, tflint, checkov, plan on PR, gated apply
 .tflint.hcl  .checkov.yaml # linter config + security-scan decisions (each skip has its reason)
@@ -143,13 +184,13 @@ terraform apply infra.tfplan
 
 ## Roadmap
 
-- **v0.3 (now):** live ingestion every 15 min · partitioned data lake + Athena · public page · remote state · CI with OIDC, tflint, checkov, plan on PR, gated apply
-- **Hardening:** scope the CI apply role to watt-next resources · KMS customer-managed key for the state · custom domain + ACM certificate (TLS 1.2 minimum) · Lambda concurrency limit · pre-commit hooks · `terraform test` · automated tool updates (Renovate)
+- **v0.3 (now):** live ingestion every 15 min · partitioned data lake + Athena · public page · remote state · CI with OIDC, tflint, checkov, plan on PR, gated apply · best-window API packaged with Helm, run on minikube and on a same-day EKS lab
+- **Hardening:** scope the CI apply role to watt-next resources · KMS customer-managed key for the state · custom domain + ACM certificate (TLS 1.2 minimum) · Lambda concurrency limit · pre-commit hooks · `terraform test` · automated tool and module updates (Renovate) · checkov on the Helm chart (Kubernetes framework)
 - **v0.5: weather forecasts.** Ingest NOAA GFS from AWS Open Data in us-east-1 (SNS → SQS → Lambda), extract only France, ship the subset to Paris. *Compute moves to the data.*
 - **v0.6: prices.** Add ENTSO-E day-ahead prices: the **cleanest and the cheapest** hours.
 - **v0.7: forecast.** Correlate wind and solar forecasts with actual production, and publish a **24-hour carbon forecast** on the page.
 - **v0.8: grid brief.** A nightly plain-language summary on the page, orchestrated by Step Functions: Athena computes every figure, Amazon Bedrock only writes the sentences (no model-generated numbers).
-- **v0.9: carbon-aware CI.** A "best window" API and a GitHub Action that delays non-urgent workflows to the cleanest hour.
+- **v0.9: carbon-aware CI.** The "best window" API now exists (see [Kubernetes](#kubernetes-the-best-window-api)); next, a GitHub Action that asks it when to run and delays non-urgent workflows to the cleanest hour.
 - **v1.0: multi-account platform.** Migrate into a landing zone (AWS Organizations, IAM Identity Center, SCPs, central CloudTrail and GuardDuty, separate dev and prod accounts) using `moved` and `import` blocks, then schedule the platform's own jobs in the cleanest hours.
 
 ## Data source & licence
